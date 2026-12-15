@@ -21,6 +21,24 @@ it('parses a well-formed line into an event', () => {
   expect(events).toEqual([sessionStart])
 })
 
+it.each([
+  ['one that fits the schema', 'sessionEnd', '/cursor/transcript.jsonl'],
+  ['one that does not', 'sessionStart', null],
+])("drops Cursor's lines without counting them as skipped, %s", (_case, name, transcriptPath) => {
+  const cursorLine = line({
+    hook_event_name: name,
+    session_id: 'cursor-conversation',
+    t: 100,
+    transcript_path: transcriptPath,
+    cursor_version: '2026.10.22',
+  })
+
+  const { events, skippedLineCount } = parseEventLog([cursorLine, line(sessionStart)].join('\n'))
+
+  expect(skippedLineCount).toBe(0)
+  expect(events).toEqual([sessionStart])
+})
+
 it('keeps events in file order rather than sorting by timestamp', () => {
   // A resume writes SessionEnd then SessionStart inside the same second.
   // Sorting on `t` cannot tell them apart, and liveness depends on knowing

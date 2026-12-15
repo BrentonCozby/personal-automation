@@ -30,6 +30,12 @@ export function parseEventLog(text: string): ParsedEventLog {
       continue
     }
 
+    // Cursor runs the same hooks, and the append-only log keeps the payloads it
+    // wrote before the probe filtered them. They are no Claude Code session, so
+    // counting them would hide a real reshaped payload in a number that never
+    // drops.
+    if (raw && typeof raw === 'object' && 'cursor_version' in raw) continue
+
     const parsed = hookEventSchema.safeParse(raw)
     if (!parsed.success) {
       skippedLineCount += 1
