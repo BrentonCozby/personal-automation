@@ -1,6 +1,7 @@
 import type { HookEvent } from '../events/types.js'
 import type { MetadataBySession, SessionMetadata } from '../metadata/types.js'
 import { deriveActivity } from './activity.js'
+import type { TaskLaunch } from './background-tasks.js'
 import type { LastTurn } from './context-size.js'
 import { progressSlug } from './progress-files.js'
 import { cwdBySession, pickSessionCwd } from './repos.js'
@@ -103,7 +104,8 @@ function groupEventsBySession(events: HookEvent[]): SessionEvents[] {
 const NEW_PROCESS_SOURCES = new Set(['startup', 'resume', 'fork'])
 
 /**
- * How many background tasks are still running, or undefined for none.
+ * How many background tasks the session is still waiting on, or undefined for
+ * none.
  *
  * A task's end is only ever read from the transcript, and a process that exits
  * writes none for the tasks it takes down with it.
@@ -112,7 +114,7 @@ function countBackgroundTasks({
   launches,
   events,
 }: {
-  launches: number[] | undefined
+  launches: TaskLaunch[] | undefined
   events: HookEvent[]
 }): number | undefined {
   if (!launches) return undefined
@@ -123,9 +125,16 @@ function countBackgroundTasks({
       event.source !== undefined &&
       NEW_PROCESS_SOURCES.has(event.source),
   )?.t
-  const running = launches.filter(at => processStart === undefined || at >= processStart)
+  const lastPrompt = events.findLast(event => event.hook_event_name === 'UserPromptSubmit')?.t
+  const waitedOn = launches.filter(
+    ({ at, isShell }) =>
+      (processStart === undefined || at >= processStart) &&
+      // A shell still running after you have prompted again is a dev server or
+      // a poll the work has moved past, and would keep the row green for hours.
+      !(isShell && lastPrompt !== undefined && lastPrompt > at),
+  )
 
-  return running.length || undefined
+  return waitedOn.length || undefined
 }
 
 function toBoardRow({
@@ -232,7 +241,7 @@ export function buildBoard({
   /** Names read out of the sessions themselves, for the rows nobody named. */
   derivedNames?: Map<string, string>
   /** Unix seconds each unfinished background task was launched, by session id. */
-  taskLaunches?: Map<string, number[]>
+  taskLaunches?: Map<string, TaskLaunch[]>
   /** Unix seconds. */
   now: number
   freshMinutes: number
@@ -259,7 +268,10 @@ export function buildBoard({
     const ageSeconds = Math.max(0, now - lastActive)
     const activity = deriveActivity(sessionEvents)
     const isAlive = liveSessionIds.has(sessionId)
-    const backgroundTasks = isAlive
+    // Only counted once the turn is over, so the dot's label never credits a
+    // background task with a turn that is running in the foreground.
+    const isTurnOver = isAlive && activity === 'idle'
+    const backgroundTasks = isTurnOver
       ? countBackgroundTasks({ launches: taskLaunches.get(sessionId), events: sessionEvents })
       : undefined
 

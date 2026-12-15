@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { HookEvent } from '../events/types.js'
 import type { MetadataBySession } from '../metadata/types.js'
+import type { TaskLaunch } from './background-tasks.js'
 import { type Board, buildBoard, findSessionsToAutoClaim, UNGROUPED_LABEL } from './board.js'
 
 const NOW = 1_800_000_000
@@ -58,7 +59,7 @@ function build({
   /** Names read out of the sessions themselves, keyed by session id. */
   derivedNames?: Record<string, string>
   /** Unix seconds each unfinished background task was launched, keyed by session id. */
-  taskLaunches?: Record<string, number[]>
+  taskLaunches?: Record<string, TaskLaunch[]>
 }): Board {
   return buildBoard({
     events,
@@ -397,7 +398,8 @@ it('splits idle into ready and idle on recency', () => {
 })
 
 describe('background tasks', () => {
-  const launchedAt = NOW - 4 * DAY
+  const agent = { at: NOW - 4 * DAY, isShell: false }
+  const oneAgent = [agent]
 
   it.each([
     ['just went idle', MINUTE],
@@ -407,30 +409,64 @@ describe('background tasks', () => {
       events: [event({ sessionId: 'a', agoSeconds })],
       metadata: { a: { name: 'x' } },
       live: ['a'],
-      taskLaunches: { a: [launchedAt, launchedAt] },
+      taskLaunches: { a: [agent, agent] },
     })
 
     expect(board.groups[0]?.rows[0]).toMatchObject({ status: 'running', backgroundTasks: 2 })
   })
 
-  it('keeps a session waiting on you amber', () => {
+  it.each([
+    ['waiting on you', 'waiting', 'Notification'],
+    ['in a turn', 'running', 'UserPromptSubmit'],
+  ])('counts no tasks on a session %s, whose status they did not set', (_state, status, name) => {
+    const board = build({
+      events: [event({ sessionId: 'a', name, notification_type: 'permission_prompt' })],
+      metadata: { a: { name: 'x' } },
+      live: ['a'],
+      taskLaunches: { a: oneAgent },
+    })
+
+    expect(board.groups[0]?.rows[0]).toMatchObject({ status, backgroundTasks: undefined })
+  })
+
+  it.each([
+    {
+      case: 'a shell launched before your last prompt',
+      isShell: true,
+      launchedAgo: 10 * MINUTE,
+      status: 'ready',
+    },
+    {
+      case: 'an agent launched before your last prompt',
+      isShell: false,
+      launchedAgo: 10 * MINUTE,
+      status: 'running',
+    },
+    {
+      case: 'a shell launched after your last prompt',
+      isShell: true,
+      launchedAgo: 3 * MINUTE,
+      status: 'running',
+    },
+  ])('reads $case as $status', ({ isShell, launchedAgo, status }) => {
     const board = build({
       events: [
-        event({ sessionId: 'a', name: 'Notification', notification_type: 'permission_prompt' }),
+        event({ sessionId: 'a', name: 'UserPromptSubmit', agoSeconds: 5 * MINUTE }),
+        event({ sessionId: 'a', agoSeconds: MINUTE }),
       ],
       metadata: { a: { name: 'x' } },
       live: ['a'],
-      taskLaunches: { a: [launchedAt] },
+      taskLaunches: { a: [{ at: NOW - launchedAgo, isShell }] },
     })
 
-    expect(board.groups[0]?.rows[0]?.status).toBe('waiting')
+    expect(board.groups[0]?.rows[0]?.status).toBe(status)
   })
 
   it('leaves a session whose process is gone as gone', () => {
     const board = build({
       events: [event({ sessionId: 'a' })],
       metadata: { a: { name: 'x' } },
-      taskLaunches: { a: [launchedAt] },
+      taskLaunches: { a: oneAgent },
     })
 
     expect(board.groups[0]?.rows[0]?.status).toBe('gone')
@@ -446,7 +482,7 @@ describe('background tasks', () => {
         ],
         metadata: { a: { name: 'x' } },
         live: ['a'],
-        taskLaunches: { a: [launchedAt] },
+        taskLaunches: { a: oneAgent },
       })
 
       expect(board.groups[0]?.rows[0]).toMatchObject({
@@ -464,7 +500,7 @@ describe('background tasks', () => {
       ],
       metadata: { a: { name: 'x' } },
       live: ['a'],
-      taskLaunches: { a: [launchedAt] },
+      taskLaunches: { a: oneAgent },
     })
 
     expect(board.groups[0]?.rows[0]?.status).toBe('running')

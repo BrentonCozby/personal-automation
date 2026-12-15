@@ -20,17 +20,19 @@ const recordSchema = z.object({
 })
 
 const launchSchema = z.union([
-  z.object({ backgroundTaskId: z.string() }).transform(result => result.backgroundTaskId),
+  z
+    .object({ backgroundTaskId: z.string() })
+    .transform(result => ({ id: result.backgroundTaskId, isShell: true })),
   z
     .object({
       status: z.literal('async_launched'),
       agentId: z.string().optional(),
       taskId: z.string().optional(),
     })
-    .transform(result => result.agentId || result.taskId),
+    .transform(result => ({ id: result.agentId || result.taskId, isShell: false })),
   z
     .object({ status: z.literal('forked'), background: z.literal(true), agentId: z.string() })
-    .transform(result => result.agentId),
+    .transform(result => ({ id: result.agentId, isShell: false })),
 ])
 
 const stopSchema = z.object({ task_id: z.string(), message: z.string().startsWith(STOPPED_PREFIX) })
@@ -40,10 +42,24 @@ const textItemSchema = z.object({ text: z.string() })
 // Anchored to the start, so a notification quoted inside other text is not one.
 const NOTIFICATION = /^<task-notification>\s*<task-id>([^<]+)<\/task-id>/
 
-type TaskChange = { kind: 'launch'; id: string; at: number } | { kind: 'end'; id: string }
+// An agent that stops while a background task of its own still runs notifies
+// too, and carries on once that task reports.
+const STILL_WAITING = /<summary>[^<]*is waiting on its own background work<\/summary>/
 
-function notifiedIdIn(text: unknown): string | undefined {
-  if (typeof text !== 'string') return undefined
+export interface TaskLaunch {
+  /** Unix seconds. */
+  at: number
+  /**
+   * A shell can outlive the work it was started for, as a dev server or a
+   * polling loop does. An agent always finishes and reports.
+   */
+  isShell: boolean
+}
+
+type TaskChange = ({ kind: 'launch'; id: string } & TaskLaunch) | { kind: 'end'; id: string }
+
+function finishedIdIn(text: unknown): string | undefined {
+  if (typeof text !== 'string' || STILL_WAITING.test(text)) return undefined
 
   return NOTIFICATION.exec(text)?.[1]
 }
@@ -82,10 +98,15 @@ function changesIn(line: string): TaskChange[] {
   if (!record || record.isSidechain) return []
 
   const changes: TaskChange[] = []
-  const launchedId = launchSchema.safeParse(record.toolUseResult).data
+  const launched = launchSchema.safeParse(record.toolUseResult).data
   const launchedMs = record.timestamp ? Date.parse(record.timestamp) : Number.NaN
-  if (launchedId && !Number.isNaN(launchedMs)) {
-    changes.push({ kind: 'launch', id: launchedId, at: Math.floor(launchedMs / 1000) })
+  if (launched?.id && !Number.isNaN(launchedMs)) {
+    changes.push({
+      kind: 'launch',
+      id: launched.id,
+      at: Math.floor(launchedMs / 1000),
+      isShell: launched.isShell,
+    })
   }
 
   const stopped = stopSchema.safeParse(record.toolUseResult).data
@@ -98,7 +119,7 @@ function changesIn(line: string): TaskChange[] {
     record.attachment?.prompt,
     ...messageTexts(record.message?.content),
   ]) {
-    const id = notifiedIdIn(text)
+    const id = finishedIdIn(text)
     if (id) changes.push({ kind: 'end', id })
   }
 
@@ -108,8 +129,8 @@ function changesIn(line: string): TaskChange[] {
 interface ReadState {
   /** Where the next read starts: just past the last whole line read. */
   offset: number
-  /** Unix seconds each unfinished task was launched, by task id. */
-  open: Map<string, number>
+  /** Each unfinished task, by task id. */
+  open: Map<string, TaskLaunch>
 }
 
 async function openTranscript(path: string): Promise<FileHandle | undefined> {
@@ -152,8 +173,9 @@ async function readOnward({
         const line = Buffer.concat([...pending, chunk.subarray(lineStart, index)])
         pending = []
         for (const change of changesIn(line.toString('utf8'))) {
-          if (change.kind === 'launch') state.open.set(change.id, change.at)
-          else state.open.delete(change.id)
+          if (change.kind === 'launch') {
+            state.open.set(change.id, { at: change.at, isShell: change.isShell })
+          } else state.open.delete(change.id)
         }
 
         lineStart = index + 1
@@ -172,11 +194,10 @@ async function readOnward({
 
 export interface BackgroundTaskReader {
   /**
-   * The unix seconds each still-running background task of a session was
-   * launched: shells, agents, forked skills and workflows. A session with none
-   * is left out.
+   * Each still-running background task of a session: shells, agents, forked
+   * skills and workflows. A session with none is left out.
    */
-  read(input: { transcripts: Map<string, Transcript> }): Promise<Map<string, number[]>>
+  read(input: { transcripts: Map<string, Transcript> }): Promise<Map<string, TaskLaunch[]>>
 }
 
 /**
@@ -194,9 +215,9 @@ export function createBackgroundTaskReader(): BackgroundTaskReader {
     transcripts,
   }: {
     transcripts: Map<string, Transcript>
-  }): Promise<Map<string, number[]>> {
+  }): Promise<Map<string, TaskLaunch[]>> {
     const next = new Map<string, ReadState>()
-    const answers = new Map<string, number[]>()
+    const answers = new Map<string, TaskLaunch[]>()
 
     await Promise.all(
       [...transcripts].map(async ([sessionId, { path, size }]) => {

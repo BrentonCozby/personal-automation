@@ -2,7 +2,7 @@ import { appendFile, mkdtemp, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { createBackgroundTaskReader } from './background-tasks.js'
+import { createBackgroundTaskReader, type TaskLaunch } from './background-tasks.js'
 import type { Transcript } from './transcripts.js'
 
 const LAUNCHED_AT = '2026-12-10T19:45:45.000Z'
@@ -47,23 +47,30 @@ async function describe(path: string): Promise<Transcript> {
   return { path, writtenAt: 0, size: info.size, modifiedMs: info.mtimeMs }
 }
 
-async function openLaunches(transcript: Transcript): Promise<number[] | undefined> {
+async function launchesOf(transcript: Transcript): Promise<TaskLaunch[] | undefined> {
   const reader = createBackgroundTaskReader()
   const answers = await reader.read({ transcripts: new Map([['abc', transcript]]) })
 
   return answers.get('abc')
 }
 
+async function openLaunches(transcript: Transcript): Promise<number[] | undefined> {
+  return (await launchesOf(transcript))?.map(launch => launch.at)
+}
+
 it.each([
-  ['a background shell', shellLaunch('bni2x6sre')],
-  ['a background agent', agentLaunch('a70a180e92e16ba94')],
+  ['a background shell', shellLaunch('bni2x6sre'), true],
+  ['a background agent', agentLaunch('a70a180e92e16ba94'), false],
   [
     'a forked skill',
     toolResult({ result: { status: 'forked', background: true, agentId: 'ab746c428dd0fa20c' } }),
+    false,
   ],
-  ['a workflow', toolResult({ result: { status: 'async_launched', taskId: 'wwro4m1ok' } })],
-])('counts %s that has not finished', async (_kind, line) => {
-  expect(await openLaunches(await transcriptOf([line]))).toEqual([LAUNCHED_AT_SECONDS])
+  ['a workflow', toolResult({ result: { status: 'async_launched', taskId: 'wwro4m1ok' } }), false],
+])('counts %s that has not finished', async (_kind, line, isShell) => {
+  expect(await launchesOf(await transcriptOf([line]))).toEqual([
+    { at: LAUNCHED_AT_SECONDS, isShell },
+  ])
 })
 
 it.each([
@@ -84,6 +91,18 @@ it.each([
   ],
 ])('drops a task once its end is %s', async (_how, end) => {
   expect(await openLaunches(await transcriptOf([shellLaunch('bni2x6sre'), end]))).toBeUndefined()
+})
+
+it('keeps an agent that stopped to wait on its own background work', async () => {
+  const waiting = JSON.stringify({
+    type: 'queue-operation',
+    content:
+      '<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent "Open PR" is waiting on its own background work</summary>\n</task-notification>',
+  })
+
+  expect(await openLaunches(await transcriptOf([agentLaunch('a1'), waiting]))).toEqual([
+    LAUNCHED_AT_SECONDS,
+  ])
 })
 
 it('ignores a notification quoted inside other text', async () => {
@@ -107,9 +126,9 @@ it('picks up a launch and its end written after the first read', async () => {
   const transcript = await transcriptOf([JSON.stringify({ type: 'user', message: {} })])
   const reader = createBackgroundTaskReader()
   const read = async (): Promise<number[] | undefined> =>
-    (await reader.read({ transcripts: new Map([['abc', await describe(transcript.path)]]) })).get(
-      'abc',
-    )
+    (await reader.read({ transcripts: new Map([['abc', await describe(transcript.path)]]) }))
+      .get('abc')
+      ?.map(launch => launch.at)
 
   expect(await read()).toBeUndefined()
 
@@ -135,7 +154,7 @@ it('reads a transcript again from the start once it shrinks', async () => {
     transcripts: new Map([['abc', await describe(transcript.path)]]),
   })
 
-  expect(answers.get('abc')).toEqual([LAUNCHED_AT_SECONDS])
+  expect(answers.get('abc')?.map(launch => launch.at)).toEqual([LAUNCHED_AT_SECONDS])
 })
 
 it('leaves out a transcript deleted before it is read', async () => {
