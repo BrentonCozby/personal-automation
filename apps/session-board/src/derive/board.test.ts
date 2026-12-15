@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { HookEvent } from '../events/types.js'
 import type { MetadataBySession } from '../metadata/types.js'
 import { type Board, buildBoard, findSessionsToAutoClaim, UNGROUPED_LABEL } from './board.js'
@@ -43,6 +43,7 @@ function build({
   wroteAt = {},
   knownGroups = [],
   derivedNames = {},
+  taskLaunches = {},
 }: {
   events: HookEvent[]
   metadata?: MetadataBySession
@@ -56,6 +57,8 @@ function build({
   knownGroups?: string[]
   /** Names read out of the sessions themselves, keyed by session id. */
   derivedNames?: Record<string, string>
+  /** Unix seconds each unfinished background task was launched, keyed by session id. */
+  taskLaunches?: Record<string, number[]>
 }): Board {
   return buildBoard({
     events,
@@ -70,6 +73,7 @@ function build({
       ),
     ),
     supersededSessionIds: new Set(superseded),
+    taskLaunches: new Map(Object.entries(taskLaunches)),
     now: NOW,
     freshMinutes: 15,
     unclaimedWindowDays: 7,
@@ -390,6 +394,81 @@ it('splits idle into ready and idle on recency', () => {
 
   expect(justFinished.groups[0]?.rows[0]?.status).toBe('ready')
   expect(longQuiet.groups[0]?.rows[0]?.status).toBe('idle')
+})
+
+describe('background tasks', () => {
+  const launchedAt = NOW - 4 * DAY
+
+  it.each([
+    ['just went idle', MINUTE],
+    ['long idle', 3 * DAY],
+  ])('shows a %s session with a task still running as running', (_state, agoSeconds) => {
+    const board = build({
+      events: [event({ sessionId: 'a', agoSeconds })],
+      metadata: { a: { name: 'x' } },
+      live: ['a'],
+      taskLaunches: { a: [launchedAt, launchedAt] },
+    })
+
+    expect(board.groups[0]?.rows[0]).toMatchObject({ status: 'running', backgroundTasks: 2 })
+  })
+
+  it('keeps a session waiting on you amber', () => {
+    const board = build({
+      events: [
+        event({ sessionId: 'a', name: 'Notification', notification_type: 'permission_prompt' }),
+      ],
+      metadata: { a: { name: 'x' } },
+      live: ['a'],
+      taskLaunches: { a: [launchedAt] },
+    })
+
+    expect(board.groups[0]?.rows[0]?.status).toBe('waiting')
+  })
+
+  it('leaves a session whose process is gone as gone', () => {
+    const board = build({
+      events: [event({ sessionId: 'a' })],
+      metadata: { a: { name: 'x' } },
+      taskLaunches: { a: [launchedAt] },
+    })
+
+    expect(board.groups[0]?.rows[0]?.status).toBe('gone')
+  })
+
+  it.each(['startup', 'resume', 'fork'])(
+    'drops tasks launched before a %s, which started a new process',
+    source => {
+      const board = build({
+        events: [
+          event({ sessionId: 'a', name: 'SessionStart', source, agoSeconds: 5 * MINUTE }),
+          event({ sessionId: 'a', agoSeconds: MINUTE }),
+        ],
+        metadata: { a: { name: 'x' } },
+        live: ['a'],
+        taskLaunches: { a: [launchedAt] },
+      })
+
+      expect(board.groups[0]?.rows[0]).toMatchObject({
+        status: 'ready',
+        backgroundTasks: undefined,
+      })
+    },
+  )
+
+  it('keeps tasks across a compaction, which keeps the process', () => {
+    const board = build({
+      events: [
+        event({ sessionId: 'a', name: 'SessionStart', source: 'compact', agoSeconds: 5 * MINUTE }),
+        event({ sessionId: 'a', agoSeconds: MINUTE }),
+      ],
+      metadata: { a: { name: 'x' } },
+      live: ['a'],
+      taskLaunches: { a: [launchedAt] },
+    })
+
+    expect(board.groups[0]?.rows[0]?.status).toBe('running')
+  })
 })
 
 it('marks a session whose process is gone as gone even if it never said goodbye', () => {

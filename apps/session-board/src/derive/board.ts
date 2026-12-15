@@ -57,6 +57,8 @@ export interface BoardRow {
    * from.
    */
   lastTurnAt?: number | undefined
+  /** Shells, agents and other tasks still running in the background. Absent when none. */
+  backgroundTasks?: number | undefined
   cwd?: string | undefined
 }
 
@@ -96,6 +98,36 @@ function groupEventsBySession(events: HookEvent[]): SessionEvents[] {
   return [...bySession].map(([sessionId, sessionEvents]) => ({ sessionId, events: sessionEvents }))
 }
 
+// The SessionStart sources that mean a new process, which a background task of
+// the old one did not survive. `compact` keeps the process and its tasks.
+const NEW_PROCESS_SOURCES = new Set(['startup', 'resume', 'fork'])
+
+/**
+ * How many background tasks are still running, or undefined for none.
+ *
+ * A task's end is only ever read from the transcript, and a process that exits
+ * writes none for the tasks it takes down with it.
+ */
+function countBackgroundTasks({
+  launches,
+  events,
+}: {
+  launches: number[] | undefined
+  events: HookEvent[]
+}): number | undefined {
+  if (!launches) return undefined
+
+  const processStart = events.findLast(
+    event =>
+      event.hook_event_name === 'SessionStart' &&
+      event.source !== undefined &&
+      NEW_PROCESS_SOURCES.has(event.source),
+  )?.t
+  const running = launches.filter(at => processStart === undefined || at >= processStart)
+
+  return running.length || undefined
+}
+
 function toBoardRow({
   sessionId,
   entry,
@@ -105,6 +137,7 @@ function toBoardRow({
   lastTurns,
   status,
   lastActive,
+  backgroundTasks,
   cwd,
 }: {
   sessionId: string
@@ -115,6 +148,7 @@ function toBoardRow({
   lastTurns: Map<string, LastTurn>
   status: RowStatus
   lastActive: number
+  backgroundTasks?: number | undefined
   cwd: string | undefined
 }): BoardRow {
   const progressPath = entry?.progressPath
@@ -134,6 +168,7 @@ function toBoardRow({
     lastActive,
     contextTokens: lastTurn?.tokens,
     lastTurnAt: lastTurn?.at,
+    backgroundTasks,
     cwd,
   }
 }
@@ -171,6 +206,7 @@ export function buildBoard({
   lastTurns = new Map(),
   supersededSessionIds = new Set(),
   derivedNames = new Map(),
+  taskLaunches = new Map(),
   now,
   freshMinutes,
   unclaimedWindowDays,
@@ -195,6 +231,8 @@ export function buildBoard({
   supersededSessionIds?: Set<string>
   /** Names read out of the sessions themselves, for the rows nobody named. */
   derivedNames?: Map<string, string>
+  /** Unix seconds each unfinished background task was launched, by session id. */
+  taskLaunches?: Map<string, number[]>
   /** Unix seconds. */
   now: number
   freshMinutes: number
@@ -221,6 +259,9 @@ export function buildBoard({
     const ageSeconds = Math.max(0, now - lastActive)
     const activity = deriveActivity(sessionEvents)
     const isAlive = liveSessionIds.has(sessionId)
+    const backgroundTasks = isAlive
+      ? countBackgroundTasks({ launches: taskLaunches.get(sessionId), events: sessionEvents })
+      : undefined
 
     let status: RowStatus
     if (activity === 'ended' || !isAlive) {
@@ -229,6 +270,9 @@ export function buildBoard({
       status = 'running'
     } else if (activity === 'running' || activity === 'waiting') {
       status = activity
+    } else if (backgroundTasks) {
+      // The turn is over, but a shell or agent it started will start the next.
+      status = 'running'
     } else {
       status = ageSeconds <= freshMinutes * SECONDS_PER_MINUTE ? 'ready' : 'idle'
     }
@@ -244,6 +288,7 @@ export function buildBoard({
       lastTurns,
       status,
       lastActive,
+      backgroundTasks,
       cwd: pickSessionCwd({
         entry,
         eventCwd: eventCwds.get(sessionId),

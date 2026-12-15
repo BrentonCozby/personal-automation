@@ -852,6 +852,19 @@ it('names the status of the dot, which otherwise carries it in hue alone', () =>
   expect(rowNode().querySelector('.dot').getAttribute('aria-label')).toBe('waiting for you')
 })
 
+it.each([
+  { status: 'running', backgroundTasks: 1, label: 'running 1 background task' },
+  { status: 'running', backgroundTasks: 3, label: 'running 3 background tasks' },
+  { status: 'waiting', backgroundTasks: 2, label: 'waiting for you' },
+])(
+  'names $backgroundTasks background tasks on a $status dot',
+  ({ status, backgroundTasks, label }) => {
+    render(boardWith([aRow({ name: 'perf', status, backgroundTasks })]))
+
+    expect(rowNode().querySelector('.dot').getAttribute('aria-label')).toBe(label)
+  },
+)
+
 it('puts resume out of reach on a session that is still running', () => {
   render(boardWith([aRow({ name: 'perf', status: 'running', cwd: '/repo' })]))
 

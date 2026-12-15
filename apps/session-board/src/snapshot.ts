@@ -1,5 +1,6 @@
 import { access } from 'node:fs/promises'
 import type { Config } from './config.js'
+import { type BackgroundTaskReader, createBackgroundTaskReader } from './derive/background-tasks.js'
 import { type Board, type BoardRow, buildBoard, findSessionsToAutoClaim } from './derive/board.js'
 import { type ContextReader, createContextReader } from './derive/context-size.js'
 import {
@@ -443,6 +444,7 @@ export async function buildSnapshot({
   config,
   namer = createSessionNamer(),
   contextReader = createContextReader(),
+  taskReader = createBackgroundTaskReader(),
   now = Math.floor(Date.now() / MILLISECONDS_PER_SECOND),
 }: {
   events: HookEvent[]
@@ -457,6 +459,8 @@ export async function buildSnapshot({
   namer?: SessionNamer
   /** Holds what it read from each transcript, so pass the same one every time. */
   contextReader?: ContextReader
+  /** Holds where it stopped reading each transcript, so pass the same one every time. */
+  taskReader?: BackgroundTaskReader
   now?: number
 }): Promise<Board> {
   let metadata = await store.read()
@@ -550,6 +554,16 @@ export async function buildSnapshot({
   const liveSessionIds = resolveLiveSessions({ events, processes })
   if (await dismissDeadTwins({ metadata, store, liveSessionIds })) metadata = await store.read()
 
+  // Only a live session can still be running something, and the first read of
+  // a transcript is the whole file.
+  const taskLaunches = await taskReader.read({
+    transcripts: new Map(
+      [...transcripts].filter(
+        ([sessionId]) => drawable.has(sessionId) && liveSessionIds.has(sessionId),
+      ),
+    ),
+  })
+
   const board = buildBoard({
     events,
     metadata,
@@ -562,6 +576,7 @@ export async function buildSnapshot({
       [...transcripts].map(([sessionId, transcript]) => [sessionId, transcript.writtenAt]),
     ),
     lastTurns,
+    taskLaunches,
     now,
     freshMinutes: config.freshMinutes,
     unclaimedWindowDays: UNCLAIMED_WINDOW_DAYS,

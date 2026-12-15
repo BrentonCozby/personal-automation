@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { AppError, hasErrorCode } from '@personal-automation/common/errors'
 import type { z } from 'zod'
 import type { Config } from './config.js'
+import { createBackgroundTaskReader } from './derive/background-tasks.js'
 import { type Board, UNGROUPED_LABEL } from './derive/board.js'
 import { createContextReader } from './derive/context-size.js'
 import {
@@ -267,6 +268,7 @@ export function createBoardServer({ config }: { config: Config }): BoardServer {
   // transcript is read once rather than once per snapshot.
   const namer = createSessionNamer()
   const contextReader = createContextReader()
+  const taskReader = createBackgroundTaskReader()
 
   // A snapshot registers every group it reads on a row, so one that read the
   // rows before a group rename or delete would write the old name back.
@@ -287,7 +289,7 @@ export function createBoardServer({ config }: { config: Config }): BoardServer {
         keepDays: EVENT_KEEP_DAYS,
       })
 
-      return buildSnapshot({ events, store, groups, config, namer, contextReader })
+      return buildSnapshot({ events, store, groups, config, namer, contextReader, taskReader })
     })
   }
 

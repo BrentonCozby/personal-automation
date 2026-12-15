@@ -551,7 +551,10 @@ function buildRow(row) {
 
   const top = el('div', 'row-top')
 
-  const statusLabel = STATUS_LABELS[row.status] ?? row.status
+  const statusLabel =
+    row.status === 'running' && row.backgroundTasks
+      ? `running ${row.backgroundTasks} background ${row.backgroundTasks === 1 ? 'task' : 'tasks'}`
+      : (STATUS_LABELS[row.status] ?? row.status)
   const dot = el('span', 'dot')
   dot.setAttribute('role', 'img')
   dot.setAttribute('aria-label', statusLabel)
