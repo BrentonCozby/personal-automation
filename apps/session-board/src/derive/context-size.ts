@@ -27,14 +27,49 @@ const assistantRecordSchema = z.object({
   }),
 })
 
+const compactionSchema = z.object({
+  type: z.literal('system'),
+  subtype: z.literal('compact_boundary'),
+  isSidechain: z.boolean().optional(),
+  compactMetadata: z.object({ postTokens: z.number() }),
+})
+
 export interface LastTurn {
-  /** What the turn sent to the model, cached tokens included. */
+  /**
+   * What the turn sent to the model, cached tokens included, or what a
+   * compaction after it left.
+   */
   tokens: number
+  /**
+   * The conversation was compacted after the turn. `tokens` then leaves out the
+   * system prompt and tools, about 60,000 tokens, until the next turn.
+   */
+  isCompacted?: boolean
   /**
    * Unix seconds the turn was written, which is when it last refreshed the
    * prompt cache. Absent when the line carries no readable timestamp.
    */
   at: number | undefined
+}
+
+function parseLine(line: string): unknown {
+  try {
+    return JSON.parse(line)
+  } catch (error) {
+    // A transcript being appended to while it is read can end in half a line.
+    if (error instanceof SyntaxError) return undefined
+
+    throw error
+  }
+}
+
+/** The tokens a compaction of the main conversation left, when the line is one. */
+function compactedTokensIn(line: string): number | undefined {
+  if (!line.includes('"compact_boundary"')) return undefined
+
+  const { data } = compactionSchema.safeParse(parseLine(line))
+
+  return data?.isSidechain ? undefined : data?.compactMetadata.postTokens
 }
 
 /** Undefined when the line is not the main conversation's assistant turn. */
@@ -43,16 +78,7 @@ function lastTurnIn(line: string): LastTurn | undefined {
   // than the read.
   if (!line.includes('"assistant"')) return undefined
 
-  let json: unknown
-  try {
-    json = JSON.parse(line)
-  } catch (error) {
-    // A transcript being appended to while it is read can end in half a line.
-    if (error instanceof SyntaxError) return undefined
-
-    throw error
-  }
-
+  const json = parseLine(line)
   const parsed = assistantRecordSchema.safeParse(json)
   if (!parsed.success) return undefined
 
@@ -103,6 +129,16 @@ async function readLastTurn({
     // through. Kept apart and joined once, since one line can be megabytes long.
     let tail: Buffer[] = []
     let end = size
+    // The latest compaction, met before the turn it follows.
+    let compactedTokens: number | undefined
+
+    function turnIn(line: string): LastTurn | undefined {
+      compactedTokens ??= compactedTokensIn(line)
+      const turn = lastTurnIn(line)
+      if (!turn || compactedTokens === undefined) return turn
+
+      return { ...turn, tokens: compactedTokens, isCompacted: true }
+    }
 
     while (end > 0) {
       const start = Math.max(0, end - CHUNK_BYTES)
@@ -116,7 +152,7 @@ async function readLastTurn({
 
         const line = Buffer.concat([chunk.subarray(index + 1, lineEnd), ...tail])
         tail = []
-        const turn = lastTurnIn(line.toString('utf8'))
+        const turn = turnIn(line.toString('utf8'))
         if (turn) return turn
 
         lineEnd = index
@@ -126,7 +162,7 @@ async function readLastTurn({
       end = start
     }
 
-    return lastTurnIn(Buffer.concat(tail).toString('utf8'))
+    return turnIn(Buffer.concat(tail).toString('utf8'))
   } finally {
     await handle.close()
   }

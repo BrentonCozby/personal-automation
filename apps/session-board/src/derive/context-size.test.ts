@@ -99,6 +99,38 @@ it.each([
   expect(await sizeOf(transcript)).toBe(90_002)
 })
 
+function compaction({ left }: { left: number }): string {
+  return JSON.stringify({
+    type: 'system',
+    subtype: 'compact_boundary',
+    compactMetadata: { trigger: 'manual', preTokens: 333_000, postTokens: left },
+  })
+}
+
+it('counts what a compaction left until the next turn, dated by the turn before it', async () => {
+  const before = turn({ input: 1, cacheRead: 333_000, timestamp: '2026-10-07T18:35:46.005Z' })
+  const compacted = [before, compaction({ left: 39_865 }), prompt('a summary')]
+
+  expect(await lastTurnOf(await transcriptOf(compacted))).toEqual({
+    tokens: 39_865,
+    at: 1_791_398_146,
+    isCompacted: true,
+  })
+  expect(
+    await lastTurnOf(await transcriptOf([...compacted, turn({ input: 2, cacheRead: 109_000 })])),
+  ).toEqual({ tokens: 109_002, at: undefined })
+})
+
+it('counts the latest of two compactions with no turn between them', async () => {
+  const transcript = await transcriptOf([
+    turn({ input: 1, cacheRead: 333_000 }),
+    compaction({ left: 50_000 }),
+    compaction({ left: 30_000 }),
+  ])
+
+  expect(await sizeOf(transcript)).toBe(30_000)
+})
+
 it('finds a turn written far further back than one read reaches', async () => {
   // About 3MB of tool output after the turn, so the search crosses many reads.
   const output = prompt('x'.repeat(100_000))

@@ -599,10 +599,14 @@ function buildRow(row) {
   if (row.contextTokens === undefined) {
     top.append(el('span', 'context', '–'))
   } else {
-    const size = el('span', 'context', formatTokens(row.contextTokens))
+    const tokens = formatTokens(row.contextTokens)
+    const size = el('span', 'context', row.isCompacted ? `${tokens}+` : tokens)
     if (row.contextTokens > LARGE_CONTEXT_TOKENS) size.classList.add('large')
     else if (row.contextTokens > GROWING_CONTEXT_TOKENS) size.classList.add('growing')
-    size.title = `${row.contextTokens.toLocaleString()} tokens of context`
+    const exact = row.contextTokens.toLocaleString()
+    size.title = row.isCompacted
+      ? `${exact} tokens left by the compaction. The next turn adds the system prompt and tools.`
+      : `${exact} tokens of context`
     top.append(size)
   }
   // An empty slot where a row has no pin keeps every size in one column.

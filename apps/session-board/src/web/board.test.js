@@ -160,6 +160,16 @@ it.each([
   expect(rowNode().querySelector('.context').textContent).toBe(text)
 })
 
+it('marks a size read from a compaction as a minimum', () => {
+  render(boardWith([aRow({ name: 'perf', contextTokens: 39_865, isCompacted: true })]))
+
+  const size = rowNode().querySelector('.context')
+  expect(size.textContent).toBe('40k+')
+  expect(size.title).toBe(
+    '39,865 tokens left by the compaction. The next turn adds the system prompt and tools.',
+  )
+})
+
 it('shows a dash for a session with no assistant turn yet', () => {
   render(boardWith([aRow({ name: 'perf' })]))
 

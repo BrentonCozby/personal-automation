@@ -53,6 +53,8 @@ export interface BoardRow {
    * tokens included. Absent until the session has had one.
    */
   contextTokens?: number | undefined
+  /** `contextTokens` is what a compaction left, with no turn since to measure. */
+  isCompacted?: boolean | undefined
   /**
    * Unix seconds of that same turn, which the prompt cache's countdown starts
    * from.
@@ -176,6 +178,7 @@ function toBoardRow({
     status,
     lastActive,
     contextTokens: lastTurn?.tokens,
+    isCompacted: lastTurn?.isCompacted,
     lastTurnAt: lastTurn?.at,
     backgroundTasks,
     cwd,
