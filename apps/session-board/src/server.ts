@@ -282,9 +282,12 @@ export function createBoardServer({ config }: { config: Config }): BoardServer {
 
   function snapshot(): Promise<Board> {
     return oneAtATime(async () => {
+      // Read before `events` is: a line logged during this await is added to
+      // `events`, and the assignment below would drop it for good.
+      const metadata = await store.read()
       events = pruneEvents({
         events,
-        metadata: await store.read(),
+        metadata,
         now: Math.floor(Date.now() / MILLISECONDS_PER_SECOND),
         keepDays: EVENT_KEEP_DAYS,
       })

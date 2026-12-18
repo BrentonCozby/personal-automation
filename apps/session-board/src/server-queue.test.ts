@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { createConnection, createServer as createNetServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,11 +27,35 @@ vi.mock('./snapshot.js', async () => {
   }
 })
 
+let heldRead: Promise<void> | undefined
+const onStoreRead = vi.fn()
+vi.mock('./metadata/store.js', async () => {
+  const actual = await vi.importActual<typeof import('./metadata/store.js')>('./metadata/store.js')
+
+  return {
+    createMetadataStore: (input: Parameters<typeof actual.createMetadataStore>[0]) => {
+      const store = actual.createMetadataStore(input)
+
+      return {
+        ...store,
+        read: async () => {
+          onStoreRead(input.path)
+          await heldRead
+
+          return store.read()
+        },
+      }
+    },
+  }
+})
+
 const closers: (() => Promise<void>)[] = []
 const sockets: Socket[] = []
 
 beforeEach(() => {
   isFirstHeld = true
+  heldRead = undefined
+  onStoreRead.mockClear()
   vi.mocked(buildSnapshot).mockClear()
 })
 
@@ -56,7 +80,12 @@ async function startBoard({
 }: {
   metadata: Record<string, unknown>
   groups: string[]
-}): Promise<{ origin: string; metadataPath: string; groupsPath: string }> {
+}): Promise<{
+  origin: string
+  eventLogPath: string
+  metadataPath: string
+  groupsPath: string
+}> {
   const dir = await mkdtemp(join(tmpdir(), 'session-board-queue-'))
   const config: Config = {
     eventLogPath: join(dir, 'events.jsonl'),
@@ -83,18 +112,24 @@ async function startBoard({
 
   return {
     origin: `http://127.0.0.1:${config.port}`,
+    eventLogPath: config.eventLogPath,
     metadataPath: config.metadataPath,
     groupsPath: config.groupsPath,
   }
 }
 
-/** Opens an event stream, which builds a snapshot, and waits until that snapshot has begun. */
-async function holdASnapshot(origin: string): Promise<void> {
+/** Opens an event stream, which asks for a snapshot. */
+function openStream(origin: string): void {
   const { port } = new URL(origin)
   const socket = createConnection({ port: Number(port), host: '127.0.0.1' }, () => {
     socket.write('GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n')
   })
   sockets.push(socket)
+}
+
+/** Opens an event stream and waits until its snapshot has begun. */
+async function holdASnapshot(origin: string): Promise<void> {
+  openStream(origin)
   await vi.waitFor(() => {
     if (vi.mocked(buildSnapshot).mock.calls.length === 0) throw new Error('no snapshot yet')
   })
@@ -146,4 +181,33 @@ it.each([
 
   expect(whileHeld).toEqual(before)
   expect(await readJson(board[file])).not.toEqual(before)
+})
+
+it('keeps an event logged while a snapshot is reading the metadata', async () => {
+  isFirstHeld = false
+  let releaseRead = (): void => undefined
+  heldRead = new Promise<void>(resolve => (releaseRead = resolve))
+  const board = await startBoard({ metadata: { a: { lastActive: 1 } }, groups: [] })
+
+  openStream(board.origin)
+  await vi.waitFor(() => expect(onStoreRead).toHaveBeenCalledWith(board.metadataPath))
+  const t = Math.floor(Date.now() / 1000)
+  await appendFile(
+    board.eventLogPath,
+    `${JSON.stringify({ session_id: 'a', hook_event_name: 'Stop', t })}\n`,
+  )
+  // Time for the watcher and its debounce to take the line in.
+  await new Promise(resolve => setTimeout(resolve, 600))
+  releaseRead()
+
+  // By path, because a board an earlier test closed can still be finishing a snapshot.
+  const first = await vi.waitFor(() => {
+    const call = vi
+      .mocked(buildSnapshot)
+      .mock.calls.find(([input]) => input.config.metadataPath === board.metadataPath)
+    if (!call) throw new Error('no snapshot yet')
+
+    return call[0]
+  })
+  expect(first.events).toMatchObject([{ session_id: 'a', hook_event_name: 'Stop' }])
 })
