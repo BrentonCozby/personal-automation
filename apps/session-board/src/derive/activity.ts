@@ -31,6 +31,9 @@ function activityFor(event: HookEvent): Activity | undefined {
     return ACTIVITY_BY_NOTIFICATION[event.notification_type]
   }
 
+  // A compaction can fire this in the middle of a turn, which then carries on.
+  if (event.hook_event_name === 'SessionStart' && event.source === 'compact') return undefined
+
   return ACTIVITY_BY_EVENT[event.hook_event_name]
 }
 

@@ -92,6 +92,18 @@ it('revives a session that was ended and then resumed', () => {
   expect(deriveActivity(events)).toBe('idle')
 })
 
+it.each([
+  ['a turn still running', 'UserPromptSubmit', 'running'],
+  ['a finished turn', 'Stop', 'idle'],
+])('leaves %s as it was when the conversation is compacted', (_case, before, activity) => {
+  const events = [
+    event({ hook_event_name: before }),
+    event({ hook_event_name: 'SessionStart', source: 'compact' }),
+  ]
+
+  expect(deriveActivity(events)).toBe(activity)
+})
+
 it('looks past an event it does not recognize', () => {
   const events = [
     event({ hook_event_name: 'UserPromptSubmit' }),
