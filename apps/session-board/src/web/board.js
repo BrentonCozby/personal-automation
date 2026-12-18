@@ -629,7 +629,10 @@ function buildRow(row) {
         host: parked,
         current: row.parkedReason,
         placeholder: 'waiting on what?',
-        onCommit: value => patchSession(row.sessionId, { parkedReason: value || null }),
+        onCommit: value =>
+          void patchSession(row.sessionId, { parkedReason: value || null }).then(result =>
+            sayIfRefused({ host: node, result, fallback: 'could not save that reason' }),
+          ),
       }),
     )
     node.append(parked)

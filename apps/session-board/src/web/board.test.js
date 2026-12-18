@@ -448,6 +448,16 @@ it.each([
     },
   ],
   [
+    'an edited parked reason',
+    { parkedReason: 'a review' },
+    () => {
+      rowNode().querySelector('.parked').click()
+      const input = rowNode().querySelector('.parked input.edit')
+      input.value = 'a second review'
+      input.dispatchEvent(new Event('blur'))
+    },
+  ],
+  [
     'a progress file chosen in the picker',
     {},
     async () => {
