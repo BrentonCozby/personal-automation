@@ -42,7 +42,7 @@ trap 'cat "$err_log" >&2; rm -f "$err_log"' EXIT
 
 # Reports which step failed, with the reason git gave for it.
 fail() {
-  last_err="$(tail -3 "$err_log" | tr '\n' ' ' | sed 's/"/\\"/g')"
+  last_err="$(tail -3 "$err_log" | uniq | tr '\n' ' ' | sed 's/"/\\"/g')"
   notify_fail "$1${last_err:+: $last_err}"
   exit 1
 }
@@ -55,6 +55,20 @@ if ! git diff --cached --quiet; then
   git commit -q --no-verify -m "vault backup: $(date '+%Y-%m-%d %H:%M')" 2>> "$err_log" \
     || fail "git commit failed"
 fi
+# launchd can start this while the lid is closed, when macOS wakes for about 5 seconds at a time and
+# DNS may not answer. `sleep` pauses while the Mac is asleep, so 12 tries can span a closed-lid day.
+attempts_left="${VAULT_BACKUP_PUSH_ATTEMPTS:-12}"
+retry_seconds="${VAULT_BACKUP_RETRY_SECONDS:-300}"
+network_error='could not resolve host|timed out|timeout|failed to connect|connection reset|empty reply|ssl_error_syscall|returned error: 5'
 # Push HEAD to its branch on origin by name, so a missing upstream can't fail the backup.
 # --no-verify for the same reason as the commit: the pre-push guard scans history for markers.
-git push --no-verify origin HEAD 2>> "$err_log" || fail "git push failed"
+until push_output="$(git push --no-verify origin HEAD 2>&1)"; do
+  printf '%s\n' "$push_output" >> "$err_log"
+  attempts_left=$((attempts_left - 1))
+  if [ "$attempts_left" -le 0 ] || ! grep -qiE "$network_error" <<< "$push_output"; then
+    fail "git push failed"
+  fi
+  echo "$(date '+%Y-%m-%d %H:%M') no network for the push, trying again in ${retry_seconds}s"
+  sleep "$retry_seconds"
+done
+printf '%s\n' "$push_output" >> "$err_log"

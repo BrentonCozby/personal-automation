@@ -7,7 +7,12 @@ export default defineConfig({
     // through a docblock of their own. The path is narrow on purpose: a plain
     // `**/*.test.js` also matches the compiled copies under `dist`, which then
     // run twice and from stale output.
-    include: ['apps/**/*.test.ts', 'packages/**/*.test.ts', 'apps/**/src/web/*.test.js'],
+    include: [
+      'apps/**/*.test.ts',
+      'packages/**/*.test.ts',
+      'launchd/*.test.ts',
+      'apps/**/src/web/*.test.js',
+    ],
     environment: 'node',
     // Over the 5 second default, because these tests do real work: they start
     // HTTP servers, spawn `git` and `ps`, and stat every Claude Code transcript

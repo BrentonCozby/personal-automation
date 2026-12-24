@@ -109,7 +109,7 @@ Scheduled launchd agents:
 
 Each is its own agent because launchd binds one agent to one program on one schedule: a plist's `StartCalendarInterval` can list many times, but they all run the same script. So an app gets its own agent only when it needs its own schedule, and is otherwise another entry in `run.sh`. Keeping them apart also gives each its own logs and its own failure notification. `com.personal-automation` is the shared namespace, not a job.
 
-All post a macOS notification on a non-zero exit.
+All post a macOS notification on a non-zero exit. The vault backup first retries a push that failed on a network error, up to 12 tries 5 minutes apart.
 
 The `tasks` digest (`com.personal-automation.tasks`) and due-date alert (`com.personal-automation.tasks-alert`) are retired: tasks and reminders moved to Todoist, so `setup.sh` no longer generates them. The app and its wrappers stay in the repo; `pnpm --filter @personal-automation/tasks generate-launchd-plist` still writes both plists if you want them back. To unload them from a Mac that still has them:
 
@@ -141,7 +141,7 @@ Each app that can run more than once at a time guards itself with a PID lockfile
 
 ### Are the agents loaded and OK?
 
-The quick check gives three columns: PID, last exit code, label. A label showing up means it's loaded; a `0` in the middle means the last run was clean. A `-` PID means "not running this instant," which is the normal, healthy state for a scheduled job: a real PID shows only during the seconds it runs.
+The quick check gives three columns: PID, last exit code, label. A label showing up means it's loaded; a `0` in the middle means the last run was clean. A `-` PID means "not running this instant," which is the normal, healthy state for a scheduled job: a real PID shows only while it runs, which is seconds unless the vault backup is waiting for a network.
 
 ```bash
 launchctl list | grep personal-automation
