@@ -72,6 +72,8 @@ export interface BoardGroup {
 
 export interface Board {
   groups: BoardGroup[]
+  /** Sessions open in a terminal tab with no metadata row, oldest first. */
+  unnamed: BoardRow[]
   /** The Off the board drawer: sessions with no metadata row. Newest first. */
   unclaimed: BoardRow[]
   claimedCount: number
@@ -174,7 +176,9 @@ function toBoardRow({
     progressPath,
     progressLabel: progressPath ? progressSlug(progressPath) : undefined,
     isProgressFileMissing: progressPath ? missingProgressPaths.has(progressPath) : false,
-    isTranscriptMissing: !transcriptTimes.has(sessionId),
+    // Claude Code can start one only at the first prompt, so a session still
+    // running has not lost it.
+    isTranscriptMissing: status === 'gone' && !transcriptTimes.has(sessionId),
     status,
     lastActive,
     contextTokens: lastTurn?.tokens,
@@ -213,6 +217,7 @@ export function buildBoard({
   metadata,
   knownGroups,
   liveSessionIds,
+  terminalSessionIds,
   missingProgressPaths,
   transcriptTimes,
   lastTurns = new Map(),
@@ -228,6 +233,8 @@ export function buildBoard({
   /** Every group that exists, so one holding no sessions is still drawn. */
   knownGroups: string[]
   liveSessionIds: Set<string>
+  /** The live sessions with a terminal, which leaves out the ones another program runs. */
+  terminalSessionIds: Set<string>
   missingProgressPaths: Set<string>
   /**
    * Sessions Claude Code still holds a transcript for, so `--resume` can work,
@@ -251,6 +258,7 @@ export function buildBoard({
   unclaimedWindowDays: number
 }): Board {
   const claimedRows: { row: BoardRow; group: string; order: number | undefined }[] = []
+  const unnamed: BoardRow[] = []
   const unclaimed: BoardRow[] = []
   const sessionIdsWithEvents = new Set<string>()
   const eventCwds = cwdBySession(events)
@@ -314,6 +322,11 @@ export function buildBoard({
     // it belongs in the drawer with the sessions that were never claimed.
     if (entry && !entry.isDismissed) {
       claimedRows.push({ row, group: entry.group ?? UNGROUPED_LABEL, order: entry.order })
+      continue
+    }
+
+    if (!entry && status !== 'gone' && terminalSessionIds.has(sessionId)) {
+      unnamed.push(row)
       continue
     }
 
@@ -388,6 +401,7 @@ export function buildBoard({
 
   return {
     groups,
+    unnamed,
     unclaimed: unclaimed.sort((a, b) => b.lastActive - a.lastActive),
     claimedCount: claimedRows.length,
   }

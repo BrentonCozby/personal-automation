@@ -38,6 +38,7 @@ function build({
   events,
   metadata = {},
   live = [],
+  inTerminal = [],
   missing = [],
   superseded = [],
   transcripts,
@@ -49,6 +50,8 @@ function build({
   events: HookEvent[]
   metadata?: MetadataBySession
   live?: string[]
+  /** The live sessions open in a terminal tab, as opposed to run by another program. */
+  inTerminal?: string[]
   missing?: string[]
   superseded?: string[]
   /** Left out means every session in the fixture has one, which is the normal case. */
@@ -66,7 +69,8 @@ function build({
     metadata,
     knownGroups,
     derivedNames: new Map(Object.entries(derivedNames)),
-    liveSessionIds: new Set(live),
+    liveSessionIds: new Set([...live, ...inTerminal]),
+    terminalSessionIds: new Set(inTerminal),
     missingProgressPaths: new Set(missing),
     transcriptTimes: new Map(
       (transcripts ?? [...events.map(event => event.session_id), ...Object.keys(metadata)]).map(
@@ -91,6 +95,53 @@ it('shows only claimed sessions on the board', () => {
   expect(board.claimedCount).toBe(1)
   expect(board.groups.flatMap(group => group.rows).map(row => row.sessionId)).toEqual(['claimed'])
   expect(board.unclaimed.map(row => row.sessionId)).toEqual(['throwaway'])
+})
+
+it('lists the open tabs nobody named apart from the drawer, oldest first', () => {
+  const board = build({
+    events: [
+      ...prompted('older', 2 * MINUTE),
+      // Open at an empty prompt: nothing asked, and nothing to name it from.
+      event({ sessionId: 'untouched', name: 'SessionStart', agoSeconds: MINUTE }),
+      ...prompted('headless'),
+      ...prompted('older'),
+      ...prompted('finished'),
+    ],
+    live: ['headless'],
+    inTerminal: ['older', 'untouched'],
+  })
+
+  expect(board.unnamed.map(row => row.sessionId)).toEqual(['older', 'untouched'])
+  expect(board.unclaimed.map(row => row.sessionId).sort()).toEqual(['finished', 'headless'])
+  expect(board.claimedCount).toBe(0)
+})
+
+it.each([
+  ['has a row on the board', { name: 'impact' }],
+  ['was taken off the board', { isDismissed: true }],
+])('leaves an open tab out of the unnamed ones when it %s', (_why, entry) => {
+  const board = build({ events: prompted('a'), metadata: { a: entry }, inTerminal: ['a'] })
+
+  expect(board.unnamed).toEqual([])
+})
+
+it('does not call the transcript of a session still running missing before it is written', () => {
+  const board = build({
+    events: [event({ sessionId: 'a', name: 'SessionStart' })],
+    inTerminal: ['a'],
+    transcripts: [],
+  })
+
+  expect(board.unnamed.map(row => row.isTranscriptMissing)).toEqual([false])
+})
+
+it('leaves out a session that ended while its process is still closing', () => {
+  const board = build({
+    events: [...prompted('a'), event({ sessionId: 'a', name: 'SessionEnd' })],
+    inTerminal: ['a'],
+  })
+
+  expect(board.unnamed).toEqual([])
 })
 
 it('builds a row for an imported session the event log has never seen', () => {

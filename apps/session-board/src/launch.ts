@@ -74,6 +74,35 @@ async function runInNewTab({ command, cwd }: { command: string; cwd: string }): 
   }
 }
 
+// The first line keeps `tell` from starting Ghostty when it is closed.
+const FOCUS_SCRIPT = `on run argv
+  if application "Ghostty" is not running then return "missing"
+  tell application "Ghostty"
+    set found to every terminal whose tty is (item 1 of argv)
+    if (count of found) is 0 then return "missing"
+    focus (item 1 of found)
+    activate
+  end tell
+  return "focused"
+end run`
+
+/**
+ * Bring the Ghostty tab on a terminal device to the front. False when Ghostty
+ * has none on it, like a session running in another terminal app.
+ */
+export async function focusTerminal(terminal: string): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync('osascript', ['-e', FOCUS_SCRIPT, terminal])
+
+    return stdout.trim() === 'focused'
+  } catch (error) {
+    const denial = automationDenialMessage(failureText(error))
+    if (!denial) throw error
+
+    throw new Error(denial)
+  }
+}
+
 /**
  * Flatten `..` out of a working directory before a session is resumed there.
  *

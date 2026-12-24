@@ -42,6 +42,9 @@ export const UNGROUPED_LABEL = 'Ungrouped'
 /** Not a group name: the drawer is drawn from `unclaimed`, not from a group. */
 const DRAWER_KEY = '__drawer__'
 
+/** Not a group name either: the board fills this group from the open tabs nobody named. */
+const UNNAMED_KEY = '__unnamed__'
+
 /**
  * The nearest kebab-case name to what was typed.
  *
@@ -257,7 +260,7 @@ function editLine(text) {
 
 /** The node a repaint drew in place of `node`, a `.row` or `.group` it threw away. */
 function findRedrawn(node) {
-  const { sessionId, group } = node.dataset
+  const { sessionId, group, key } = node.dataset
   if (sessionId) return document.querySelector(`.row[data-session-id="${CSS.escape(sessionId)}"]`)
   if (group) {
     const byName = name => document.querySelector(`.group[data-group="${CSS.escape(name)}"]`)
@@ -265,8 +268,7 @@ function findRedrawn(node) {
 
     return byName(group) || (renamed && byName(renamed))
   }
-  // The drawer's group is the only one with no name, since it takes no drops.
-  if (node.classList.contains('group')) return document.querySelector('#drawer .group')
+  if (key) return document.querySelector(`.group[data-key="${CSS.escape(key)}"]`)
 
   return undefined
 }
@@ -375,9 +377,10 @@ function editIn({ host, current, placeholder, onCommit, commitUnchanged = false 
 
     const value = input.value.trim()
     // `commitUnchanged` is for a field that opened on a suggestion rather than
-    // on what the row already holds, where leaving it alone is an answer. An
-    // empty field never counts as one either way: there is nothing to save.
-    const isSaving = commit && (value !== (current || '') || (commitUnchanged && value))
+    // on what the row already holds, where Enter takes it as it stands. A press
+    // elsewhere does not, or a stray click on a name would claim its session.
+    const isAccepted = commitUnchanged && isKeyboardExit && value
+    const isSaving = commit && (value !== (current || '') || isAccepted)
 
     // The field closes whether or not anything is saved, rather than leaving
     // the repaint to clear it: an edit the server writes as the same value
@@ -663,6 +666,13 @@ function buildRow(row) {
 
   const actions = el('div', 'actions')
 
+  if (row.groupName === UNNAMED_KEY) {
+    actions.append(buildViewButton({ row, host: node }))
+    node.append(actions)
+
+    return node
+  }
+
   const openButton = el('button', null, 'resume ↗')
   openButton.dataset.control = 'resume'
   const blocked = whyResumeIsBlocked(row, isAlive)
@@ -768,6 +778,20 @@ function buildRow(row) {
   node.append(actions)
 
   return node
+}
+
+function buildViewButton({ row, host }) {
+  const button = el('button', null, 'view ↗')
+  button.dataset.control = 'view'
+  button.title = "Bring this session's Ghostty tab to the front"
+  button.addEventListener('click', event => {
+    event.stopPropagation()
+    void api(`/api/sessions/${encodeURIComponent(row.sessionId)}/view`, { method: 'POST' }).then(
+      result => sayIfRefused({ host, result, fallback: 'could not show its tab' }),
+    )
+  })
+
+  return button
 }
 
 /**
@@ -1090,16 +1114,17 @@ async function renameGroup({ from, to, host }) {
  * The mark is filed under a name, so without this a new group that happens to
  * reuse an old name opens collapsed, hiding rows nobody hid. Skipped while the
  * board has no groups at all, so a frame that arrives empty cannot wipe the
- * lot. The drawer keeps its mark either way: it is drawn only when it has
- * something in it, and emptying it is not a reason to forget.
+ * lot. The drawer and the Unnamed group keep their marks either way: each is
+ * drawn only when it has something in it, and emptying it is not a reason to
+ * forget.
  */
 function pruneCollapsed(board) {
   if (board.groups.length === 0) return
 
-  const live = new Set(board.groups.map(group => group.name))
+  const live = new Set([UNNAMED_KEY, DRAWER_KEY, ...board.groups.map(group => group.name)])
   let didDrop = false
   for (const key of collapsed) {
-    if (live.has(key) || key === DRAWER_KEY || renamesInFlight.has(key)) continue
+    if (live.has(key) || renamesInFlight.has(key)) continue
     collapsed.delete(key)
     didDrop = true
   }
@@ -1526,6 +1551,7 @@ function buildGroup({
   canStartSession = false,
 }) {
   const wrapper = el('div', collapsed.has(key) ? 'group collapsed' : 'group')
+  wrapper.dataset.key = key
 
   const header = el('div', 'group-header')
 
@@ -1690,6 +1716,17 @@ function drawBoard(board) {
   const drawerEl = document.getElementById('drawer')
   document.getElementById('count').textContent = `${board.claimedCount} claimed`
   boardEl.replaceChildren()
+
+  if (board.unnamed.length > 0) {
+    boardEl.append(
+      buildGroup({
+        key: UNNAMED_KEY,
+        label: 'Unnamed',
+        count: board.unnamed.length,
+        rows: board.unnamed.map(row => ({ ...row, isClaimed: false, groupName: UNNAMED_KEY })),
+      }),
+    )
+  }
 
   if (board.claimedCount === 0) {
     const empty = el('div')

@@ -5,12 +5,14 @@ export interface ProcessInfo {
   /** Unix seconds, from `ps -o lstart=`. */
   startedAt: number
   command: string
+  /** Its terminal's device path. Absent for one another program runs, like `claude -p`. */
+  terminal?: string | undefined
 }
 
 const CLAUDE_COMMAND = 'claude'
 
 /**
- * Which sessions still have a live Claude Code process behind them.
+ * The live Claude Code process behind each session that still has one.
  *
  * A live pid is not enough on its own. Both `/clear` and a resume replace one
  * session with another inside the same process, so the session that was left
@@ -22,13 +24,13 @@ const CLAUDE_COMMAND = 'claude'
  * 3. The process started no later than the owner's first event on that pid,
  *    which is impossible if the pid has since been recycled onto a new process.
  */
-export function resolveLiveSessions({
+export function resolveLiveProcesses({
   events,
   processes,
 }: {
   events: HookEvent[]
   processes: Map<number, ProcessInfo>
-}): Set<string> {
+}): Map<string, ProcessInfo> {
   const ownerByPid = new Map<number, string>()
   const firstSeenByPidAndSession = new Map<string, number>()
 
@@ -45,7 +47,7 @@ export function resolveLiveSessions({
     }
   }
 
-  const live = new Set<string>()
+  const live = new Map<string, ProcessInfo>()
 
   for (const [pid, sessionId] of ownerByPid) {
     const process = processes.get(pid)
@@ -54,7 +56,7 @@ export function resolveLiveSessions({
     const firstSeen = firstSeenByPidAndSession.get(`${pid}:${sessionId}`)
     if (firstSeen === undefined || process.startedAt > firstSeen) continue
 
-    live.add(sessionId)
+    live.set(sessionId, process)
   }
 
   return live

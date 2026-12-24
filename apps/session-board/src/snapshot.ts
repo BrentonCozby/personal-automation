@@ -11,7 +11,7 @@ import {
   resolveRelaunchSuccessors,
   resolveSuccessors,
 } from './derive/continuity.js'
-import { resolveLiveSessions } from './derive/liveness.js'
+import { resolveLiveProcesses } from './derive/liveness.js'
 import { listProcesses } from './derive/processes.js'
 import { findProgressFiles, matchProgressFile, resolveRepoRoot } from './derive/progress-files.js'
 import { cwdBySession, pickSessionCwd } from './derive/repos.js'
@@ -21,6 +21,7 @@ import {
   findTranscriptPaths,
   type SessionNamer,
 } from './derive/session-names.js'
+import { createTabTitleReader, type TabTitleReader } from './derive/tab-titles.js'
 import { findTranscripts, type Transcript } from './derive/transcripts.js'
 import type { HookEvent } from './events/types.js'
 import type { GroupStore } from './metadata/group-store.js'
@@ -445,6 +446,7 @@ export async function buildSnapshot({
   namer = createSessionNamer(),
   contextReader = createContextReader(),
   taskReader = createBackgroundTaskReader(),
+  tabTitleReader = createTabTitleReader(),
   now = Math.floor(Date.now() / MILLISECONDS_PER_SECOND),
 }: {
   events: HookEvent[]
@@ -461,6 +463,8 @@ export async function buildSnapshot({
   contextReader?: ContextReader
   /** Holds where it stopped reading each transcript, so pass the same one every time. */
   taskReader?: BackgroundTaskReader
+  /** Holds the title it read from each transcript, so pass the same one every time. */
+  tabTitleReader?: TabTitleReader
   now?: number
 }): Promise<Board> {
   let metadata = await store.read()
@@ -545,13 +549,22 @@ export async function buildSnapshot({
       transcriptPaths: transcriptPaths.get(sessionId) ?? [],
       title: titles.get(sessionId),
     }))
-  const derivedNames = await namer.derive({ sessions: unnamed })
+  // A name you gave the session is what its tab shows, so only the rest have
+  // their tab's title read.
+  const untitledIds = new Set(
+    unnamed.filter(({ title }) => !title).map(({ sessionId }) => sessionId),
+  )
+  const tabTitles = await tabTitleReader.read({
+    transcripts: new Map([...transcripts].filter(([sessionId]) => untitledIds.has(sessionId))),
+  })
+  const derivedNames = new Map([...(await namer.derive({ sessions: unnamed })), ...tabTitles])
 
   const lastTurns = await contextReader.read({
     transcripts: new Map([...transcripts].filter(([sessionId]) => drawable.has(sessionId))),
   })
 
-  const liveSessionIds = resolveLiveSessions({ events, processes })
+  const liveProcesses = resolveLiveProcesses({ events, processes })
+  const liveSessionIds = new Set(liveProcesses.keys())
   if (await dismissDeadTwins({ metadata, store, liveSessionIds })) metadata = await store.read()
 
   // Only a live session can still be running something, and the first read of
@@ -571,6 +584,9 @@ export async function buildSnapshot({
     derivedNames,
     supersededSessionIds: new Set([...successors.keys()].filter(id => !keptApart.has(id))),
     liveSessionIds,
+    terminalSessionIds: new Set(
+      [...liveProcesses].filter(([, { terminal }]) => terminal).map(([sessionId]) => sessionId),
+    ),
     missingProgressPaths,
     transcriptTimes: new Map(
       [...transcripts].map(([sessionId, transcript]) => [sessionId, transcript.writtenAt]),

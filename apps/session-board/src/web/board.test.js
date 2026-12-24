@@ -29,6 +29,7 @@ function boardWith(rows) {
   return {
     claimedCount: rows.length,
     groups: [{ name: 'Bug week', rows }],
+    unnamed: [],
     unclaimed: [],
   }
 }
@@ -37,8 +38,15 @@ function boardWithGroups(groups, unclaimed = []) {
   return {
     claimedCount: groups.reduce((total, group) => total + group.rows.length, 0),
     groups,
+    unnamed: [],
     unclaimed,
   }
+}
+
+function groupHeaded(label) {
+  return [...document.querySelectorAll('.group')].find(
+    node => node.querySelector('.group-label').textContent === label,
+  )
 }
 
 /** A drag event happy-dom does not build for us: it has no DataTransfer. */
@@ -251,11 +259,24 @@ it('claims a row on the name read out of it, with nothing typed', () => {
 
   const name = rowNode().querySelector('.name')
   name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-  name.querySelector('input.edit').dispatchEvent(new Event('blur'))
+  name.querySelector('input.edit').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
 
   const patch = fetchMock.mock.calls.find(([, options]) => options?.method === 'PATCH')
 
   expect(JSON.parse(patch?.[1].body)).toEqual({ name: 'best-sandwich' })
+})
+
+it('claims nothing when a press elsewhere closes the field on an untouched suggestion', () => {
+  const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
+  vi.stubGlobal('fetch', fetchMock)
+  render(boardWith([aRow({ derivedName: 'best-sandwich' })]))
+
+  const name = rowNode().querySelector('.name')
+  name.click()
+  name.querySelector('input.edit').dispatchEvent(new Event('blur'))
+
+  expect(fetchMock).not.toHaveBeenCalled()
+  expect(name.textContent).toBe('best-sandwich')
 })
 
 it('opens the field on the name read out of the session, ready to be replaced', () => {
@@ -1887,11 +1908,81 @@ it('gives an unclaimed row no board controls of its own', () => {
   render({
     claimedCount: 0,
     groups: [],
+    unnamed: [],
     unclaimed: [aRow({ sessionId: 'zzz' })],
   })
 
   expect(buttonNamed('link')).toBeUndefined()
   expect(buttonNamed('park')).toBeUndefined()
+})
+
+describe('the Unnamed group', () => {
+  function boardWithUnnamed(changes) {
+    return {
+      ...boardWithGroups([{ name: 'Bug week', rows: [aRow({ sessionId: 'a', name: 'perf' })] }]),
+      unnamed: [aRow({ sessionId: 'tab', status: 'running', derivedName: 'fix-cart', ...changes })],
+    }
+  }
+
+  it('sits above the groups and goes away once it is empty', () => {
+    render(boardWithUnnamed())
+
+    const labels = [...document.querySelectorAll('#board .group-label')]
+    expect(labels.map(node => node.textContent)).toEqual(['Unnamed', 'Bug week'])
+
+    render(boardWithGroups([{ name: 'Bug week', rows: [] }]))
+
+    expect(groupHeaded('Unnamed')).toBeUndefined()
+  })
+
+  it('offers view and nothing else, on the header or its rows', () => {
+    render(boardWithUnnamed())
+
+    const buttons = [...groupHeaded('Unnamed').querySelectorAll('button')]
+    expect(buttons.map(node => node.textContent)).toEqual(['view ↗'])
+  })
+
+  it('asks the server to show the tab, and says why when it cannot', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: false,
+      status: 404,
+      text: async () => JSON.stringify({ error: 'no Ghostty tab' }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.spyOn(console, 'error').mockImplementation(() => {
+      // The client logs every refusal. This test is about the row.
+    })
+    render(boardWithUnnamed())
+
+    buttonNamed('view ↗').click()
+    await settle()
+
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/sessions/tab/view')
+    expect(groupHeaded('Unnamed').querySelector('.pending').textContent).toBe('no Ghostty tab')
+  })
+
+  it('takes no drops, since a row leaves it by being named', () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
+    vi.stubGlobal('fetch', fetchMock)
+    render(boardWithUnnamed())
+
+    dragRowToGroup('perf', 'Unnamed')
+
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('stays collapsed across a repaint, with focus on its own toggle', () => {
+    const board = { ...boardWithUnnamed(), unclaimed: [aRow({ sessionId: 'z' })] }
+    render(board)
+    groupHeaded('Unnamed').querySelector('.chevron-hit').focus()
+    groupHeaded('Unnamed').querySelector('.chevron-hit').click()
+
+    render(board)
+
+    expect(groupHeaded('Unnamed').classList.contains('collapsed')).toBe(true)
+    expect(groupHeaded('Unnamed').contains(document.activeElement)).toBe(true)
+    groupHeaded('Unnamed').querySelector('.chevron-hit').click()
+  })
 })
 
 /** Collapse the one group on the page, the way the chevron does. */
@@ -2284,7 +2375,7 @@ it('keeps collapsed groups when a frame arrives carrying none', () => {
   collapseOnlyGroup()
   expect(isOnlyGroupCollapsed()).toBe(true)
 
-  render({ claimedCount: 0, groups: [], unclaimed: [] })
+  render({ claimedCount: 0, groups: [], unnamed: [], unclaimed: [] })
   render(boardWithGroups([{ name: 'Persist', rows: [aRow({ name: 'a' })] }]))
 
   expect(isOnlyGroupCollapsed()).toBe(true)

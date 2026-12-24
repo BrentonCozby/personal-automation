@@ -410,6 +410,30 @@ it('takes the finished row off the board when a live session holds the same name
   })
 })
 
+it('tells an open tab from a session another program is running', async () => {
+  const { store, groups } = await storeWith({})
+  vi.mocked(listProcesses).mockResolvedValueOnce(
+    new Map([
+      [900, { pid: 900, startedAt: NOW - 1000, command: 'claude', terminal: '/dev/ttys001' }],
+      [901, { pid: 901, startedAt: NOW - 1000, command: 'claude' }],
+    ]),
+  )
+
+  const board = await buildSnapshot({
+    events: [
+      { session_id: 'tab', hook_event_name: 'UserPromptSubmit', hook_ppid: 900, t: NOW - 60 },
+      { session_id: 'headless', hook_event_name: 'UserPromptSubmit', hook_ppid: 901, t: NOW - 60 },
+    ],
+    store,
+    groups,
+    config: config(),
+    now: NOW,
+  })
+
+  expect(board.unnamed.map(row => row.sessionId)).toEqual(['tab'])
+  expect(board.unclaimed.map(row => row.sessionId)).toEqual(['headless'])
+})
+
 it('keeps both rows of one name while two sessions under it are running', async () => {
   const { store, groups } = await storeWith({
     first: { name: 'ssr-iframe-main' },

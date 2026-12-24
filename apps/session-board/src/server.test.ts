@@ -7,14 +7,23 @@ import { promisify } from 'node:util'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Config } from './config.js'
 import type { Board } from './derive/board.js'
+import { listProcesses } from './derive/processes.js'
 import { findProgressFiles } from './derive/progress-files.js'
-import { openNewSession, openSessionFromProgress, openSessionTab } from './launch.js'
+import { focusTerminal, openNewSession, openSessionFromProgress, openSessionTab } from './launch.js'
 import { createBoardServer } from './server.js'
+
+vi.mock('./derive/processes.js', async () => {
+  const actual =
+    await vi.importActual<typeof import('./derive/processes.js')>('./derive/processes.js')
+
+  return { ...actual, listProcesses: vi.fn(actual.listProcesses) }
+})
 
 // Launching is the one thing a request does outside this process: it opens a
 // terminal tab. Everything up to that point runs for real.
 vi.mock('./launch.js', async () => ({
   ...(await vi.importActual<typeof import('./launch.js')>('./launch.js')),
+  focusTerminal: vi.fn(),
   openFile: vi.fn(),
   openNewSession: vi.fn(),
   openSessionFromProgress: vi.fn(),
@@ -800,6 +809,30 @@ it('resumes in a directory set by hand over the one its events report', async ()
   expect(vi.mocked(openSessionTab).mock.calls.at(-1)?.[0]).toMatchObject({
     cwd: '/repo/set-by-hand',
   })
+})
+
+it.each([
+  ['shows the tab a session is open in', '/dev/ttys001', true, 200, 1],
+  ['says so when no Ghostty tab has that terminal', '/dev/ttys001', false, 404, 1],
+  ['refuses to show a session with no terminal', undefined, true, 404, 0],
+])('%s', async (_what, terminal, isFound, status, focusCount) => {
+  vi.mocked(listProcesses).mockResolvedValueOnce(
+    new Map([[900, { pid: 900, startedAt: 1, command: 'claude', terminal }]]),
+  )
+  vi.mocked(focusTerminal).mockClear().mockResolvedValue(isFound)
+  const board = await startBoard({
+    events: [{ hook_event_name: 'UserPromptSubmit', session_id: 'abc', t: 2, hook_ppid: 900 }],
+  })
+
+  const res = await fetch(`${board.origin}/api/sessions/abc/view`, {
+    method: 'POST',
+    headers: { origin: board.origin, 'content-type': 'application/json' },
+  })
+
+  expect(res.status).toBe(status)
+  expect(vi.mocked(focusTerminal).mock.calls).toEqual(
+    Array.from({ length: focusCount }, () => ['/dev/ttys001']),
+  )
 })
 
 it('refuses to resume a session with no directory recorded', async () => {

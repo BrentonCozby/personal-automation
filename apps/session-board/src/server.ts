@@ -10,6 +10,8 @@ import type { Config } from './config.js'
 import { createBackgroundTaskReader } from './derive/background-tasks.js'
 import { type Board, UNGROUPED_LABEL } from './derive/board.js'
 import { createContextReader } from './derive/context-size.js'
+import { resolveLiveProcesses } from './derive/liveness.js'
+import { listProcesses } from './derive/processes.js'
 import {
   createProgressFile,
   listProgressCandidates,
@@ -22,11 +24,13 @@ import {
   createRepoRoots,
 } from './derive/repos.js'
 import { createSessionNamer } from './derive/session-names.js'
+import { createTabTitleReader } from './derive/tab-titles.js'
 import { findTranscripts } from './derive/transcripts.js'
 import { createEventLogReader } from './events/read.js'
 import type { HookEvent } from './events/types.js'
 import {
   buildSystemPrompt,
+  focusTerminal,
   openFile,
   openNewSession,
   openSessionFromProgress,
@@ -269,6 +273,7 @@ export function createBoardServer({ config }: { config: Config }): BoardServer {
   const namer = createSessionNamer()
   const contextReader = createContextReader()
   const taskReader = createBackgroundTaskReader()
+  const tabTitleReader = createTabTitleReader()
 
   // A snapshot registers every group it reads on a row, so one that read the
   // rows before a group rename or delete would write the old name back.
@@ -292,7 +297,16 @@ export function createBoardServer({ config }: { config: Config }): BoardServer {
         keepDays: EVENT_KEEP_DAYS,
       })
 
-      return buildSnapshot({ events, store, groups, config, namer, contextReader, taskReader })
+      return buildSnapshot({
+        events,
+        store,
+        groups,
+        config,
+        namer,
+        contextReader,
+        taskReader,
+        tabTitleReader,
+      })
     })
   }
 
@@ -728,6 +742,21 @@ export function createBoardServer({ config }: { config: Config }): BoardServer {
           commandTemplate: config.launchCommand,
         })
       }
+      sendJson({ res, status: 200, body: { ok: true } })
+
+      return true
+    }
+
+    if (action === '/view' && req.method === 'POST') {
+      const terminal = resolveLiveProcesses({ events, processes: await listProcesses() }).get(
+        sessionId,
+      )?.terminal
+      if (!terminal || !(await focusTerminal(terminal))) {
+        sendJson({ res, status: 404, body: { error: 'no Ghostty tab is running this session' } })
+
+        return true
+      }
+
       sendJson({ res, status: 200, body: { ok: true } })
 
       return true

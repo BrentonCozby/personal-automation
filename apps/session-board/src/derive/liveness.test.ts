@@ -1,6 +1,10 @@
 import { expect, it } from 'vitest'
 import type { HookEvent } from '../events/types.js'
-import { type ProcessInfo, resolveLiveSessions } from './liveness.js'
+import { type ProcessInfo, resolveLiveProcesses } from './liveness.js'
+
+function findLiveSessions(input: Parameters<typeof resolveLiveProcesses>[0]): Set<string> {
+  return new Set(resolveLiveProcesses(input).keys())
+}
 
 function event({
   sessionId,
@@ -21,7 +25,7 @@ function processes(...infos: ProcessInfo[]): Map<number, ProcessInfo> {
 }
 
 it('counts a session with a running claude process as live', () => {
-  const live = resolveLiveSessions({
+  const live = findLiveSessions({
     events: [event({ sessionId: 'abc', name: 'Stop', t: 200, pid: 4242 })],
     processes: processes({ pid: 4242, startedAt: 100, command: 'claude' }),
   })
@@ -30,7 +34,7 @@ it('counts a session with a running claude process as live', () => {
 })
 
 it('counts a session whose process is gone as dead', () => {
-  const live = resolveLiveSessions({
+  const live = findLiveSessions({
     events: [event({ sessionId: 'abc', name: 'Stop', t: 200, pid: 4242 })],
     processes: processes(),
   })
@@ -39,7 +43,7 @@ it('counts a session whose process is gone as dead', () => {
 })
 
 it('ignores a live pid that is no longer a claude process', () => {
-  const live = resolveLiveSessions({
+  const live = findLiveSessions({
     events: [event({ sessionId: 'abc', name: 'Stop', t: 200, pid: 4242 })],
     processes: processes({ pid: 4242, startedAt: 100, command: 'node' }),
   })
@@ -50,7 +54,7 @@ it('ignores a live pid that is no longer a claude process', () => {
 it('hands the process to the resumed session and drops the one left behind', () => {
   // The real sequence, timestamps and pid included: a throwaway session started
   // in a fresh tab, resumed another, and both reported pid 75555.
-  const live = resolveLiveSessions({
+  const live = findLiveSessions({
     events: [
       event({ sessionId: 'f57f1d6b', name: 'SessionStart', t: 1_787_607_301, pid: 75_555 }),
       event({ sessionId: 'f57f1d6b', name: 'SessionEnd', t: 1_787_607_323, pid: 75_555 }),
@@ -63,7 +67,7 @@ it('hands the process to the resumed session and drops the one left behind', () 
 })
 
 it('hands the process over across a clear, which mints a new session id', () => {
-  const live = resolveLiveSessions({
+  const live = findLiveSessions({
     events: [
       event({ sessionId: 'before', name: 'SessionEnd', t: 300, pid: 900 }),
       event({ sessionId: 'after', name: 'SessionStart', t: 300, pid: 900 }),
@@ -77,7 +81,7 @@ it('hands the process over across a clear, which mints a new session id', () => 
 it('drops a session whose pid was recycled onto a newer claude', () => {
   // The old session logged nothing after its process died, so it still owns the
   // pid. Only the start time gives it away.
-  const live = resolveLiveSessions({
+  const live = findLiveSessions({
     events: [event({ sessionId: 'old', name: 'Stop', t: 100, pid: 512 })],
     processes: processes({ pid: 512, startedAt: 9000, command: 'claude' }),
   })
@@ -86,7 +90,7 @@ it('drops a session whose pid was recycled onto a newer claude', () => {
 })
 
 it('ignores a session that never reported a process', () => {
-  const live = resolveLiveSessions({
+  const live = findLiveSessions({
     events: [event({ sessionId: 'abc', name: 'Stop', t: 200 })],
     processes: processes({ pid: 4242, startedAt: 100, command: 'claude' }),
   })
@@ -95,7 +99,7 @@ it('ignores a session that never reported a process', () => {
 })
 
 it('keeps two sessions in different processes both live', () => {
-  const live = resolveLiveSessions({
+  const live = findLiveSessions({
     events: [
       event({ sessionId: 'one', name: 'Stop', t: 200, pid: 11 }),
       event({ sessionId: 'two', name: 'Stop', t: 201, pid: 22 }),
